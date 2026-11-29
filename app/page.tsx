@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useLayoutEffect, useMemo, useCallback, useDeferredValue, useRef, Fragment, type CSSProperties } from 'react';
+import Link from 'next/link';
 import { CreateSongRequest, EnsembleType, Song } from '@/types/song';
 import { matchPinyinArrayCost, matchPinyinCost, matchesPinyin, matchesPinyinArray, preloadPinyinCache } from '@/lib/pinyin-search';
 
@@ -1483,8 +1484,10 @@ export default function Home() {
         {/* 标题栏 */}
         <div style={{
           display: 'flex',
+          flexWrap: 'wrap',
           justifyContent: 'space-between',
           alignItems: 'center',
+          gap: '12px',
           marginBottom: '16px',
           padding: '16px 20px',
           background: '#ffffff',
@@ -1512,6 +1515,28 @@ export default function Home() {
                   borderRadius: '12px',
                   fontWeight: 'bold'
                 }}>✨ 已解锁</span>
+                <Link
+                  href="/todo"
+                  style={{
+                    padding: '10px 20px',
+                    borderRadius: '20px',
+                    border: '2px solid #e9d5ff',
+                    background: '#f5f0ff',
+                    color: '#8b5cf6',
+                    textDecoration: 'none',
+                    fontSize: '14px',
+                    fontWeight: 'bold',
+                    transition: 'all 0.3s ease'
+                  }}
+                  onMouseEnter={(e) => {
+                    e.currentTarget.style.background = '#ede9fe';
+                  }}
+                  onMouseLeave={(e) => {
+                    e.currentTarget.style.background = '#f5f0ff';
+                  }}
+                >
+                  ToDo
+                </Link>
                 <button
                   onClick={handleLogout}
                   style={{
