@@ -33,6 +33,26 @@ function normalizeEnsembleType(value: Song['ensembleType']): EnsembleType {
   return value === 'duet' || value === 'chorus' ? value : 'none';
 }
 
+function formatExportTimestamp(date: Date): string {
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `${pad(date.getFullYear() % 100)}${pad(date.getMonth() + 1)}${pad(date.getDate())}_${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
+}
+
+function toExportSongs(songs: Song[]) {
+  return songs.map(song => ({
+    id: song.id,
+    name: song.name,
+    singers: song.singers,
+    tags: song.tags,
+    key: song.key,
+    notes: song.notes,
+    featured: song.featured,
+    pinned: song.pinned,
+    ensembleType: song.ensembleType,
+    createdAt: song.createdAt
+  }));
+}
+
 // 读取文件为 base64（去掉 data URL 前缀）
 function readFileAsBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -861,6 +881,20 @@ export default function Home() {
     return '原调';
   };
 
+  const exportSongs = () => {
+    const blob = new Blob([JSON.stringify(toExportSongs(songs), null, 2)], {
+      type: 'application/json'
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `daisy_songs_${formatExportTimestamp(new Date())}.json`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 0);
+  };
+
   const pickRandomSong = () => {
     if (songs.length === 0) return;
     const randomIndex = Math.floor(Math.random() * songs.length);
@@ -1495,15 +1529,47 @@ export default function Home() {
           boxShadow: '0 2px 12px rgba(255, 107, 157, 0.08)',
           border: '2px solid #ffd6e7'
         }}>
-          <h1 style={{
-            fontSize: '34px',
-            fontWeight: 'bold',
-            color: '#ff6b9d',
-            margin: 0,
-            textShadow: '2px 2px 4px rgba(255, 107, 157, 0.15)'
-          }}>
-            🎵 Daisy的歌单
-          </h1>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0 }}>
+            <h1 style={{
+              fontSize: '34px',
+              fontWeight: 'bold',
+              color: '#ff6b9d',
+              margin: 0,
+              textShadow: '2px 2px 4px rgba(255, 107, 157, 0.15)'
+            }}>
+              🎵 Daisy的歌单
+            </h1>
+            <button
+              type="button"
+              data-testid="export-songs-button"
+              onClick={exportSongs}
+              disabled={songs.length === 0}
+              title="导出全部歌曲（不含音频和歌词）"
+              style={{
+                padding: '8px 16px',
+                borderRadius: '16px',
+                border: '2px solid #ffd6e7',
+                background: '#fff5f8',
+                color: '#ff6b9d',
+                cursor: songs.length === 0 ? 'not-allowed' : 'pointer',
+                fontSize: '14px',
+                fontWeight: 'bold',
+                whiteSpace: 'nowrap',
+                opacity: songs.length === 0 ? 0.5 : 1,
+                transition: 'all 0.3s ease'
+              }}
+              onMouseEnter={(e) => {
+                if (songs.length > 0) {
+                  e.currentTarget.style.background = '#ffe8f0';
+                }
+              }}
+              onMouseLeave={(e) => {
+                e.currentTarget.style.background = '#fff5f8';
+              }}
+            >
+              导出
+            </button>
+          </div>
           <div style={{ display: 'flex', gap: '12px', alignItems: 'center' }}>
             {isAdmin ? (
               <>

@@ -2,6 +2,7 @@ import glob
 import http.server
 import json
 import os
+import re
 import socketserver
 import subprocess
 import threading
@@ -43,6 +44,37 @@ def create_initial_store():
                 "pinned": False,
                 "ensembleType": "none",
                 "createdAt": "2026-01-01T00:00:00.000Z",
+            },
+            "public-2": {
+                "id": "public-2",
+                "name": "公开歌曲二",
+                "singers": ["歌手二"],
+                "tags": ["抒情"],
+                "key": 2,
+                "lyrics": "公开歌曲二不该导出的歌词",
+                "featured": True,
+                "pinned": False,
+                "ensembleType": "none",
+                "createdAt": "2026-01-02T00:00:00.000Z",
+            },
+            "public-3": {
+                "id": "public-3",
+                "name": "公开歌曲三",
+                "singers": ["歌手三"],
+                "tags": ["粤语"],
+                "key": None,
+                "hasAudio": True,
+                "audioMeta": {
+                    "fileName": "demo.mp3",
+                    "contentType": "audio/mpeg",
+                    "byteSize": 1024,
+                    "durationSeconds": 30,
+                    "updatedAt": "2026-01-03T00:00:00.000Z",
+                },
+                "featured": False,
+                "pinned": False,
+                "ensembleType": "chorus",
+                "createdAt": "2026-01-03T00:00:00.000Z",
             }
         },
         "todolist": {
@@ -188,6 +220,37 @@ def run_tests():
             page.screenshot(path=os.path.join(SCREENSHOT_DIR, "todo-public-header.png"))
             print("[入口位置与颜色] PASS")
 
+            # 2.1 导出按钮紧挨标题，导出全部歌曲并忽略筛选
+            title_box = page.locator("h1", has_text="Daisy的歌单").bounding_box()
+            export_box = page.locator('[data-testid="export-songs-button"]').bounding_box()
+            assert title_box and export_box
+            assert export_box["x"] >= title_box["x"] + title_box["width"] - 1, "导出按钮未放在标题右侧"
+            assert abs(
+                export_box["y"] + export_box["height"] / 2 - (title_box["y"] + title_box["height"] / 2)
+            ) < 8, "导出按钮与标题不在同一行"
+
+            page.locator(".search-filters-row button", has_text="featured").click()
+            page.wait_for_timeout(300)
+            assert page.locator(".song-column > div").count() == 1, "featured 筛选未生效"
+
+            with page.expect_download() as download_info:
+                page.locator('[data-testid="export-songs-button"]').click()
+            public_download = download_info.value
+            assert re.fullmatch(r"daisy_songs_\d{6}_\d{6}\.json", public_download.suggested_filename), (
+                f"导出文件名不正确: {public_download.suggested_filename}"
+            )
+            public_export_path = os.path.join(SCREENSHOT_DIR, public_download.suggested_filename)
+            public_download.save_as(public_export_path)
+            with open(public_export_path, encoding="utf-8") as exported_file:
+                public_export = json.load(exported_file)
+            assert len(public_export) == 3, f"导出未包含全部歌曲: {len(public_export)}"
+            assert {song["name"] for song in public_export} == {"公开示例", "公开歌曲二", "公开歌曲三"}
+            for song in public_export:
+                assert "lyrics" not in song, f"导出包含歌词: {song}"
+                assert "hasAudio" not in song, f"导出包含音频标记: {song}"
+                assert "audioMeta" not in song, f"导出包含音频元数据: {song}"
+            print("[导出全部歌曲] PASS")
+
             # 3. 通过入口进入待办页面
             page.locator("a", has_text="ToDo").click()
             page.wait_for_url(f"{BASE_URL}/todo", timeout=10000)
@@ -219,6 +282,31 @@ def run_tests():
             page.wait_for_timeout(300)
             page.screenshot(path=os.path.join(SCREENSHOT_DIR, "todo-desktop.png"), full_page=True)
             page.screenshot(path=os.path.join(SCREENSHOT_DIR, "todo-detail.png"))
+
+            # 3.1 待办页面的导出按钮紧挨标题，导出全部待办歌曲
+            todo_title_box = page.locator("h1", has_text="Daisy's Todo").bounding_box()
+            todo_export_box = page.locator('[data-testid="export-todo-button"]').bounding_box()
+            assert todo_title_box and todo_export_box
+            assert todo_export_box["x"] >= todo_title_box["x"] + todo_title_box["width"] - 1, (
+                "待办页导出按钮未放在标题右侧"
+            )
+
+            with page.expect_download() as download_info:
+                page.locator('[data-testid="export-todo-button"]').click()
+            todo_download = download_info.value
+            assert re.fullmatch(r"daisy_songs_todo_\d{6}_\d{6}\.json", todo_download.suggested_filename), (
+                f"待办导出文件名不正确: {todo_download.suggested_filename}"
+            )
+            todo_export_path = os.path.join(SCREENSHOT_DIR, todo_download.suggested_filename)
+            todo_download.save_as(todo_export_path)
+            with open(todo_export_path, encoding="utf-8") as exported_file:
+                todo_export = json.load(exported_file)
+            assert len(todo_export) == 1, f"待办导出数量不正确: {len(todo_export)}"
+            assert todo_export[0]["name"] == "待办示例"
+            assert "lyrics" not in todo_export[0], f"待办导出包含歌词: {todo_export[0]}"
+            assert "hasAudio" not in todo_export[0], f"待办导出包含音频标记: {todo_export[0]}"
+            assert "audioMeta" not in todo_export[0], f"待办导出包含音频元数据: {todo_export[0]}"
+            print("[导出待办歌曲] PASS")
 
             # 4. 添加待办歌曲
             page.locator("button", has_text="添加歌曲").click()

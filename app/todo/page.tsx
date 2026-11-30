@@ -34,6 +34,26 @@ function normalizeEnsembleType(value: Song['ensembleType']): EnsembleType {
   return value === 'duet' || value === 'chorus' ? value : 'none';
 }
 
+function formatExportTimestamp(date: Date): string {
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `${pad(date.getFullYear() % 100)}${pad(date.getMonth() + 1)}${pad(date.getDate())}_${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
+}
+
+function toExportSongs(songs: Song[]) {
+  return songs.map(song => ({
+    id: song.id,
+    name: song.name,
+    singers: song.singers,
+    tags: song.tags,
+    key: song.key,
+    notes: song.notes,
+    featured: song.featured,
+    pinned: song.pinned,
+    ensembleType: song.ensembleType,
+    createdAt: song.createdAt
+  }));
+}
+
 function getEnsembleIcon(value: Song['ensembleType']) {
   const ensembleType = normalizeEnsembleType(value);
   if (ensembleType === 'duet') return '👫';
@@ -667,6 +687,20 @@ export default function Todo() {
     return '原调';
   };
 
+  const exportSongs = () => {
+    const blob = new Blob([JSON.stringify(toExportSongs(songs), null, 2)], {
+      type: 'application/json'
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `daisy_songs_todo_${formatExportTimestamp(new Date())}.json`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 0);
+  };
+
   const pickRandomSong = () => {
     if (songs.length === 0) return;
     const randomIndex = Math.floor(Math.random() * songs.length);
@@ -1143,15 +1177,47 @@ export default function Todo() {
           boxShadow: `0 2px 12px ${PURPLE_SHADOW}`,
           border: `2px solid ${PURPLE_BORDER}`
         }}>
-          <h1 style={{
-            fontSize: '34px',
-            fontWeight: 'bold',
-            color: PURPLE_DEEP,
-            margin: 0,
-            textShadow: '2px 2px 4px rgba(139, 92, 246, 0.15)'
-          }}>
-            Daisy&apos;s Todo
-          </h1>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0 }}>
+            <h1 style={{
+              fontSize: '34px',
+              fontWeight: 'bold',
+              color: PURPLE_DEEP,
+              margin: 0,
+              textShadow: '2px 2px 4px rgba(139, 92, 246, 0.15)'
+            }}>
+              Daisy&apos;s Todo
+            </h1>
+            <button
+              type="button"
+              data-testid="export-todo-button"
+              onClick={exportSongs}
+              disabled={songs.length === 0}
+              title="导出全部待办歌曲（不含音频和歌词）"
+              style={{
+                padding: '8px 16px',
+                borderRadius: '16px',
+                border: `2px solid ${PURPLE_BORDER}`,
+                background: PURPLE_SOFT,
+                color: PURPLE_DEEP,
+                cursor: songs.length === 0 ? 'not-allowed' : 'pointer',
+                fontSize: '14px',
+                fontWeight: 'bold',
+                whiteSpace: 'nowrap',
+                opacity: songs.length === 0 ? 0.5 : 1,
+                transition: 'all 0.3s ease'
+              }}
+              onMouseEnter={(e) => {
+                if (songs.length > 0) {
+                  e.currentTarget.style.background = '#ede9fe';
+                }
+              }}
+              onMouseLeave={(e) => {
+                e.currentTarget.style.background = PURPLE_SOFT;
+              }}
+            >
+              导出
+            </button>
+          </div>
           <Link
             href="/"
             style={{
