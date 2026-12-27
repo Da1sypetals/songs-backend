@@ -1,0 +1,448 @@
+.page {
+  --bg-a: #fff9fc;
+  --bg-b: #fff0f6;
+  --bg-c: #ffe8f3;
+  --card: rgba(255, 255, 255, 0.9);
+  --pink-mid: #f9a8d4;
+  --pink-strong: #ec4899;
+  --pink-deep: #be185d;
+  --border: rgba(244, 114, 182, 0.28);
+  --shadow: 0 14px 36px rgba(236, 72, 153, 0.12);
+  --text: #6b2149;
+  --muted: #b36b8e;
+
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  font-family: "SF Pro Rounded", ui-rounded, "PingFang SC", "Hiragino Maru Gothic ProN", -apple-system, sans-serif;
+  color: var(--text);
+  background: linear-gradient(155deg, var(--bg-a) 0%, var(--bg-b) 52%, var(--bg-c) 100%);
+  font-variant-numeric: tabular-nums;
+}
+
+.page * {
+  box-sizing: border-box;
+}
+
+.bgDots {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  background-image: radial-gradient(rgba(244, 114, 182, 0.16) 1.5px, transparent 1.5px);
+  background-size: 26px 26px;
+  z-index: 0;
+}
+
+/* 顶部区域：0% ~ 18.75vh */
+.zoneTop {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 18.75vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 28px;
+  z-index: 2;
+}
+
+.heroGrid {
+  width: 100%;
+  max-width: 1160px;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 20px;
+}
+
+.heroLeft {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+}
+
+.heroRight {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.statusPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: 168px;
+  height: 38px;
+  padding: 0 14px;
+  background: var(--card);
+  border: 1.5px solid var(--border);
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: 0 6px 18px rgba(244, 114, 182, 0.08);
+}
+
+.statusDot {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #f9a8d4;
+}
+
+.statusDotReady {
+  background: #34d399;
+  box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.22);
+}
+
+.statusDotLive {
+  background: #ec4899;
+  box-shadow: 0 0 0 3px rgba(236, 72, 153, 0.24);
+  animation: dotPulse 1.2s ease-in-out infinite;
+}
+
+.statusDotError {
+  background: #fb7185;
+}
+
+@keyframes dotPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
+
+.micPill {
+  appearance: none;
+  border: 2px solid #ffffff;
+  background: linear-gradient(135deg, #f472b6 0%, #ec4899 100%);
+  color: #ffffff;
+  font-family: inherit;
+  font-size: 15.5px;
+  font-weight: 800;
+  width: 176px;
+  height: 50px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  cursor: pointer;
+  white-space: nowrap;
+  box-shadow: 0 8px 22px rgba(236, 72, 153, 0.32), inset 0 2px 2px rgba(255, 255, 255, 0.38);
+  transition: background 0.16s ease, box-shadow 0.16s ease, opacity 0.16s ease;
+}
+
+.micPill:hover:not(:disabled) {
+  box-shadow: 0 10px 26px rgba(236, 72, 153, 0.42), inset 0 2px 2px rgba(255, 255, 255, 0.48);
+}
+
+.micPill:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.micPillActive {
+  background: linear-gradient(135deg, #fb7185 0%, #e11d48 100%);
+  box-shadow: 0 8px 22px rgba(225, 29, 72, 0.34);
+}
+
+.micRing {
+  flex: 0 0 auto;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.35);
+}
+
+.micPillActive .micRing {
+  animation: dotPulse 0.9s ease-in-out infinite;
+}
+
+.pitchCard {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 300px;
+  height: 68px;
+  padding: 8px 16px 8px 10px;
+  background: var(--card);
+  border: 1.5px solid var(--border);
+  border-radius: 20px;
+  box-shadow: 0 6px 20px rgba(244, 114, 182, 0.1);
+}
+
+.noteBubble {
+  flex: 0 0 50px;
+  width: 50px;
+  height: 50px;
+  border-radius: 16px;
+  background: linear-gradient(145deg, #fce7f3, #fbcfe8);
+  border: 2px solid #ffffff;
+  box-shadow: 0 4px 10px rgba(244, 114, 182, 0.22);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 19px;
+  font-weight: 800;
+  color: var(--pink-deep);
+  font-family: "SF Pro Rounded", ui-rounded, ui-monospace, monospace;
+}
+
+.pitchMeta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.pitchHz {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.pitchHz strong {
+  width: 78px;
+  font-size: 14px;
+  color: var(--text);
+}
+
+.centsVal {
+  width: 36px;
+  text-align: right;
+}
+
+.confTag {
+  margin-left: auto;
+  width: 68px;
+  text-align: center;
+  font-size: 11px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: #fff1f7;
+  color: #db2777;
+}
+
+.tunerTrack {
+  position: relative;
+  height: 8px;
+  border-radius: 999px;
+  background: #ffe4ef;
+}
+
+.tunerCenter {
+  position: absolute;
+  left: 50%;
+  top: -2px;
+  width: 2px;
+  height: 12px;
+  margin-left: -1px;
+  border-radius: 2px;
+  background: rgba(236, 72, 153, 0.45);
+}
+
+.tunerDot {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 14px;
+  height: 14px;
+  margin-left: -7px;
+  margin-top: -7px;
+  border-radius: 50%;
+  background: #ec4899;
+  border: 2.5px solid #ffffff;
+  box-shadow: 0 2px 6px rgba(236, 72, 153, 0.35);
+  transition: left 0.08s linear, background 0.12s ease;
+}
+
+.tunerDotInTune {
+  background: #34d399;
+}
+
+/* 中央钢琴卷区域：18.75vh ~ 81.25vh（高度 62.5vh） */
+.zoneRoll {
+  position: fixed;
+  top: 18.75vh;
+  left: 0;
+  right: 0;
+  height: 62.5vh;
+  padding: 0 28px;
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  z-index: 3;
+}
+
+.rollCard {
+  width: 100%;
+  max-width: 1160px;
+  height: 100%;
+  border-radius: 26px;
+  background: #fffdfe;
+  border: 2.5px solid #ffd1e6;
+  box-shadow: var(--shadow), inset 0 0 0 2px rgba(255, 255, 255, 0.9);
+  overflow: hidden;
+  position: relative;
+}
+
+.rollCard canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: ns-resize;
+}
+
+/* 底部区域：81.25vh ~ 100vh */
+.zoneBottom {
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  height: 18.75vh;
+  padding: 0 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 2;
+}
+
+.controlsStrip {
+  width: 100%;
+  max-width: 1160px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  white-space: nowrap;
+}
+
+.pillGroup {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 40px;
+  padding: 4px;
+  background: var(--card);
+  border: 1.5px solid var(--border);
+  border-radius: 999px;
+  box-shadow: 0 4px 14px rgba(244, 114, 182, 0.08);
+}
+
+.groupLabel {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--muted);
+  padding: 0 6px 0 10px;
+}
+
+.seg {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.seg:hover {
+  color: var(--pink-deep);
+}
+
+.segActive {
+  background: linear-gradient(135deg, #fbcfe8, #f9a8d4);
+  color: var(--pink-deep);
+  box-shadow: 0 2px 6px rgba(244, 114, 182, 0.25);
+}
+
+.sliderPill {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 14px;
+  background: var(--card);
+  border: 1.5px solid var(--border);
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--muted);
+  box-shadow: 0 4px 14px rgba(244, 114, 182, 0.08);
+}
+
+.sliderVal {
+  width: 34px;
+  text-align: center;
+  color: var(--pink-deep);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.sliderPill input[type="range"] {
+  width: 92px;
+  accent-color: var(--pink-strong);
+  cursor: pointer;
+}
+
+.sliderHint {
+  font-size: 11px;
+  font-weight: 600;
+  color: #c084a1;
+  padding-left: 2px;
+}
+
+.toggleGroup {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 40px;
+  padding: 0 13px;
+  background: var(--card);
+  border: 1.5px solid var(--border);
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+  box-shadow: 0 4px 14px rgba(244, 114, 182, 0.08);
+}
+
+.chip input {
+  accent-color: var(--pink-strong);
+  margin: 0;
+}
+
+.chipChecked {
+  background: #fff1f7;
+  color: var(--pink-deep);
+  border-color: #f9a8d4;
+}
