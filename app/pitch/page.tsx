@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import styles from './pitch.module.css';
-import type { ModelKey, WorkerRequest, WorkerResponse } from '@/lib/pitch/inference.worker';
+import type { WorkerRequest, WorkerResponse } from '@/lib/pitch/inference.worker';
 import { CutePianoRoll } from '@/lib/pitch/piano-roll';
 import { DEFAULT_THRESHOLD, midiToNoteInfo } from '@/lib/pitch/pitch-math';
 import {
@@ -35,7 +35,6 @@ export default function PitchPage() {
 
   const micActiveRef = useRef(false);
   const modelReadyRef = useRef(false);
-  const currentModelRef = useRef<ModelKey>('fp32');
   const thresholdRef = useRef(DEFAULT_THRESHOLD);
 
   // 直接更新音高读数 DOM，避免高频 100Hz 触发 React 重渲染
@@ -50,7 +49,6 @@ export default function PitchPage() {
   const [modelReady, setModelReady] = useState(false);
   const [micActive, setMicActive] = useState(false);
   const [hasContent, setHasContent] = useState(false);
-  const [modelKey, setModelKey] = useState<ModelKey>('fp32');
   const [lookahead, setLookahead] = useState<number>(8);
   const [threshold, setThreshold] = useState<number>(DEFAULT_THRESHOLD);
   const [showContour, setShowContour] = useState(true);
@@ -137,7 +135,7 @@ export default function PitchPage() {
       const paused = roll.hasContent();
       setHasContent(paused);
       if (modelReadyRef.current) {
-        setStatusText(`${paused ? '已暂停' : '就绪'} · ${currentModelRef.current.toUpperCase()}`);
+        setStatusText(paused ? '已暂停 · Q8' : '就绪 · Q8');
         setStatusMode('ready');
       }
     }
@@ -180,7 +178,7 @@ export default function PitchPage() {
 
     const baseFrame = roll.getNextFrameIndex();
     roll.setLive(true);
-    setStatusText(`运行中 · ${currentModelRef.current.toUpperCase()}`);
+    setStatusText('运行中 · Q8');
     setStatusMode('live');
 
     sendWorker({ type: 'startStream', id: reqSeqRef.current++, sab: ring.sab, baseFrame });
@@ -198,20 +196,6 @@ export default function PitchPage() {
       });
     }
   }, [startMic, stopMic]);
-
-  const loadModel = useCallback(
-    (nextKey: ModelKey) => {
-      if (micActiveRef.current) stopMic();
-      currentModelRef.current = nextKey;
-      modelReadyRef.current = false;
-      setModelKey(nextKey);
-      setModelReady(false);
-      setStatusText(`加载 ${nextKey.toUpperCase()}`);
-      setStatusMode('loading');
-      sendWorker({ type: 'init', id: reqSeqRef.current++, modelKey: nextKey });
-    },
-    [sendWorker, stopMic],
-  );
 
   // 初始化 Canvas、SharedArrayBuffer 与推理 Worker
   useEffect(() => {
@@ -246,12 +230,15 @@ export default function PitchPage() {
 
     worker.onmessage = (event: MessageEvent<WorkerResponse>) => {
       const msg = event.data;
-      if (msg.type === 'ready') {
+      if (msg.type === 'loading') {
+        setStatusText(msg.text);
+        setStatusMode('loading');
+      } else if (msg.type === 'ready') {
         modelReadyRef.current = true;
         setModelReady(true);
         const paused = roll.hasContent();
         setHasContent(paused);
-        setStatusText(`${paused ? '已暂停' : '就绪'} · ${msg.modelKey.toUpperCase()}`);
+        setStatusText(paused ? '已暂停 · Q8' : '就绪 · Q8');
         setStatusMode('ready');
       } else if (msg.type === 'frame') {
         if (!micActiveRef.current) return;
@@ -267,7 +254,6 @@ export default function PitchPage() {
     worker.postMessage({
       type: 'init',
       id: reqSeqRef.current++,
-      modelKey: 'fp32',
     } satisfies WorkerRequest);
 
     return () => {
@@ -396,23 +382,6 @@ export default function PitchPage() {
 
       <footer className={styles.zoneBottom}>
         <div className={styles.controlsStrip}>
-          <div className={styles.pillGroup} role="group" aria-label="模型选择">
-            <span className={styles.groupLabel}>模型</span>
-            {(['fp32', 'q8'] as const).map((key) => (
-              <button
-                key={key}
-                type="button"
-                data-model={key}
-                className={`${styles.seg} ${modelKey === key ? styles.segActive : ''}`}
-                onClick={() => {
-                  if (key !== modelKey) loadModel(key);
-                }}
-              >
-                {key.toUpperCase()}
-              </button>
-            ))}
-          </div>
-
           <div className={styles.pillGroup} role="group" aria-label="双向输入前瞻">
             <span className={styles.groupLabel}>前瞻</span>
             {LOOKAHEAD_OPTIONS.map((frames) => (

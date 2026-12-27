@@ -22,18 +22,20 @@ import {
   wrapSharedAudioRing,
 } from './shared-ring';
 
-export type ModelKey = 'fp32' | 'q8';
-
 export type WorkerRequest =
-  | { type: 'init'; id: number; modelKey: ModelKey }
+  | { type: 'init'; id: number }
   | { type: 'startStream'; id: number; sab: SharedArrayBuffer; baseFrame: number }
   | { type: 'stopStream'; id: number };
 
 export type WorkerResponse =
   | {
+      type: 'loading';
+      id: number;
+      text: string;
+    }
+  | {
       type: 'ready';
       id: number;
-      modelKey: ModelKey;
       modelBytes: number;
       loadMs: number;
     }
@@ -51,10 +53,10 @@ export type WorkerResponse =
 ort.env.wasm.wasmPaths = '/pitch/ort/';
 ort.env.wasm.proxy = false;
 
-const MODEL_PATHS: Record<ModelKey, string> = {
-  fp32: '/pitch/models/astraf0.onnx',
-  q8: '/pitch/models/astraf0-q8.onnx',
-};
+const MODEL_PATH = '/pitch/models/astraf0-q8.onnx';
+const WASM_PATH = '/pitch/ort/ort-wasm-simd-threaded.wasm';
+const FALLBACK_MODEL_BYTES = 1686293;
+const FALLBACK_WASM_BYTES = 14848852;
 
 const PAST_FRAMES = 100; // 1.0 秒历史上下文
 const MAX_LOOKAHEAD_FRAMES = 12;
@@ -74,7 +76,45 @@ function post(msg: WorkerResponse, transfer: Transferable[] = []): void {
   self.postMessage(msg, { transfer });
 }
 
-async function initSession(id: number, modelKey: ModelKey): Promise<void> {
+async function fetchWithProgress(
+  url: string,
+  expectedBytes: number,
+  onChunk: (loaded: number, total: number) => void,
+): Promise<ArrayBuffer> {
+  const resp = await fetch(url);
+  if (!resp.ok) {
+    throw new Error(`资源下载失败 (${url}): HTTP ${resp.status}`);
+  }
+  const totalHeader = Number(resp.headers.get('content-length') || 0);
+  const total = totalHeader > 0 ? totalHeader : expectedBytes;
+
+  if (!resp.body) {
+    const buf = await resp.arrayBuffer();
+    onChunk(buf.byteLength, buf.byteLength);
+    return buf;
+  }
+
+  const reader = resp.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let loaded = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    loaded += value.byteLength;
+    onChunk(loaded, total);
+  }
+
+  const merged = new Uint8Array(loaded);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return merged.buffer;
+}
+
+async function initSession(id: number): Promise<void> {
   const t0 = performance.now();
   ort.env.wasm.numThreads = 1;
 
@@ -83,11 +123,38 @@ async function initSession(id: number, modelKey: ModelKey): Promise<void> {
     session = null;
   }
 
-  const resp = await fetch(MODEL_PATHS[modelKey]);
-  if (!resp.ok) {
-    throw new Error(`模型下载失败: HTTP ${resp.status}`);
-  }
-  const modelBytes = await resp.arrayBuffer();
+  let modelLoaded = 0;
+  let modelTotal = FALLBACK_MODEL_BYTES;
+  let wasmLoaded = 0;
+  let wasmTotal = FALLBACK_WASM_BYTES;
+  let lastPercent = -1;
+
+  const emitProgress = () => {
+    const pct = Math.min(99, Math.floor(((modelLoaded + wasmLoaded) / (modelTotal + wasmTotal)) * 100));
+    if (pct !== lastPercent) {
+      lastPercent = pct;
+      post({ type: 'loading', id, text: `下载 Q8 ${pct}%` });
+    }
+  };
+
+  post({ type: 'loading', id, text: '下载 Q8 0%' });
+
+  // 并行下载 Q8 模型（1.61 MB）与 WASM 运行库（14.2 MB），避免串行等待
+  const [modelBytes, wasmBytes] = await Promise.all([
+    fetchWithProgress(MODEL_PATH, FALLBACK_MODEL_BYTES, (loaded, total) => {
+      modelLoaded = loaded;
+      modelTotal = total;
+      emitProgress();
+    }),
+    fetchWithProgress(WASM_PATH, FALLBACK_WASM_BYTES, (loaded, total) => {
+      wasmLoaded = loaded;
+      wasmTotal = total;
+      emitProgress();
+    }),
+  ]);
+
+  ort.env.wasm.wasmBinary = wasmBytes;
+  post({ type: 'loading', id, text: '初始化 Q8' });
 
   session = await ort.InferenceSession.create(new Uint8Array(modelBytes), {
     executionProviders: ['wasm'],
@@ -107,7 +174,6 @@ async function initSession(id: number, modelKey: ModelKey): Promise<void> {
   post({
     type: 'ready',
     id,
-    modelKey,
     modelBytes: modelBytes.byteLength,
     loadMs: performance.now() - t0,
   });
@@ -229,7 +295,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         await activeLoopPromise;
         activeLoopPromise = null;
       }
-      await initSession(req.id, req.modelKey);
+      await initSession(req.id);
     } else if (req.type === 'startStream') {
       streaming = false;
       streamLoopToken++;
