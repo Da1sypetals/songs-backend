@@ -36,17 +36,34 @@ export type WorkerResponse =
   | { type: 'streamStopped'; id: number }
   | { type: 'error'; id: number; message: string };
 
+const WASM_SIMD_PATH = '/pitch/ort/ort-wasm-simd.wasm';
+const WASM_PLAIN_PATH = '/pitch/ort/ort-wasm.wasm';
+const FALLBACK_MODEL_BYTES = 1686293;
+const FALLBACK_WASM_SIMD_BYTES = 10595041;
+const FALLBACK_WASM_PLAIN_BYTES = 9750000;
+
+function detectWasmSimd(): boolean {
+  try {
+    return WebAssembly.validate(
+      new Uint8Array([
+        0, 97, 115, 109, 1, 0, 0, 0, 1, 4, 1, 96, 0, 0, 3, 2, 1, 0, 10, 30, 1, 28,
+        0, 65, 0, 253, 15, 253, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        253, 186, 1, 26, 11,
+      ]),
+    );
+  } catch {
+    return false;
+  }
+}
+
 ort.env.wasm.wasmPaths = {
-  'ort-wasm-simd.wasm': '/pitch/ort/ort-wasm-simd.wasm',
+  'ort-wasm-simd.wasm': WASM_SIMD_PATH,
+  'ort-wasm.wasm': WASM_PLAIN_PATH,
 };
 ort.env.wasm.numThreads = 1;
-ort.env.wasm.simd = true;
 ort.env.wasm.proxy = false;
 
 const MODEL_PATH = '/pitch/models/astraf0-q8.onnx';
-const WASM_PATH = '/pitch/ort/ort-wasm-simd.wasm';
-const FALLBACK_MODEL_BYTES = 1686293;
-const FALLBACK_WASM_BYTES = 10485760;
 
 const PCM_RING_CAPACITY = 16384; // 1.024s @ 16kHz，2 的幂便于位掩码取模
 const PCM_RING_MASK = PCM_RING_CAPACITY - 1;
@@ -126,10 +143,15 @@ async function initSession(id: number): Promise<void> {
     session = null;
   }
 
+  const useSimd = detectWasmSimd();
+  const wasmPath = useSimd ? WASM_SIMD_PATH : WASM_PLAIN_PATH;
+  const fallbackWasmBytes = useSimd ? FALLBACK_WASM_SIMD_BYTES : FALLBACK_WASM_PLAIN_BYTES;
+  ort.env.wasm.simd = useSimd;
+
   let modelLoaded = 0;
   let modelTotal = FALLBACK_MODEL_BYTES;
   let wasmLoaded = 0;
-  let wasmTotal = FALLBACK_WASM_BYTES;
+  let wasmTotal = fallbackWasmBytes;
   let lastPercent = -1;
 
   const emitProgress = () => {
@@ -142,34 +164,26 @@ async function initSession(id: number): Promise<void> {
 
   post({ type: 'loading', id, text: '下载 Q8 0%' });
 
-  // 并行下载 Q8 模型与非共享内存版 ort-wasm-simd.wasm（兼容无 SharedArrayBuffer 的手机浏览器）
-  const [modelBytes, wasmBytes] = await Promise.all([
+  // 并行下载 Q8 模型与匹配当前浏览器的 WASM 运行库（直接走真实 HTTPS URL，预热浏览器缓存）
+  const [modelBytes] = await Promise.all([
     fetchWithProgress(MODEL_PATH, FALLBACK_MODEL_BYTES, (loaded, total) => {
       modelLoaded = loaded;
       modelTotal = total;
       emitProgress();
     }),
-    fetchWithProgress(WASM_PATH, FALLBACK_WASM_BYTES, (loaded, total) => {
+    fetchWithProgress(wasmPath, fallbackWasmBytes, (loaded, total) => {
       wasmLoaded = loaded;
       wasmTotal = total;
       emitProgress();
     }),
   ]);
 
-  const wasmUrl = URL.createObjectURL(new Blob([wasmBytes], { type: 'application/wasm' }));
-  ort.env.wasm.wasmPaths = {
-    'ort-wasm-simd.wasm': wasmUrl,
-  };
   post({ type: 'loading', id, text: '初始化 Q8' });
 
-  try {
-    session = await ort.InferenceSession.create(new Uint8Array(modelBytes), {
-      executionProviders: ['wasm'],
-      graphOptimizationLevel: 'all',
-    });
-  } finally {
-    URL.revokeObjectURL(wasmUrl);
-  }
+  session = await ort.InferenceSession.create(new Uint8Array(modelBytes), {
+    executionProviders: ['wasm'],
+    graphOptimizationLevel: 'all',
+  });
 
   // 预热消除首次运行编译耗时
   const warmTensor = new ort.Tensor(
