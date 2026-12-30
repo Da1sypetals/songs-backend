@@ -2,20 +2,9 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import styles from './pitch.module.css';
-import type { WorkerRequest, WorkerResponse } from '@/lib/pitch/inference.worker';
+import type { StreamConfig, WorkerRequest, WorkerResponse } from '@/lib/pitch/inference.worker';
 import { CutePianoRoll } from '@/lib/pitch/piano-roll';
 import { DEFAULT_THRESHOLD, midiToNoteInfo } from '@/lib/pitch/pitch-math';
-import {
-  CTRL_HEATMAP_ENABLED,
-  CTRL_LOOKAHEAD_FRAMES,
-  CTRL_READ_IDX,
-  CTRL_SIGNAL,
-  CTRL_STOP,
-  CTRL_THRESHOLD_MILLE,
-  CTRL_WRITE_IDX,
-  SharedAudioRing,
-  createSharedAudioRing,
-} from '@/lib/pitch/shared-ring';
 
 type StatusMode = 'loading' | 'ready' | 'live' | 'error';
 
@@ -25,7 +14,6 @@ export default function PitchPage() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const pianoRollRef = useRef<CutePianoRoll | null>(null);
   const workerRef = useRef<Worker | null>(null);
-  const sharedRingRef = useRef<SharedAudioRing | null>(null);
   const reqSeqRef = useRef(1);
 
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -35,7 +23,11 @@ export default function PitchPage() {
 
   const micActiveRef = useRef(false);
   const modelReadyRef = useRef(false);
-  const thresholdRef = useRef(DEFAULT_THRESHOLD);
+  const configRef = useRef<StreamConfig>({
+    threshold: DEFAULT_THRESHOLD,
+    lookahead: 8,
+    showHeatmap: true,
+  });
 
   // 直接更新音高读数 DOM，避免高频 100Hz 触发 React 重渲染
   const liveNoteRef = useRef<HTMLDivElement | null>(null);
@@ -55,19 +47,16 @@ export default function PitchPage() {
   const [showNotes, setShowNotes] = useState(true);
   const [showHeatmap, setShowHeatmap] = useState(true);
 
-  const sendWorker = useCallback((msg: WorkerRequest) => {
-    workerRef.current?.postMessage(msg);
+  const sendWorker = useCallback((msg: WorkerRequest, transfer: Transferable[] = []) => {
+    workerRef.current?.postMessage(msg, transfer);
   }, []);
 
-  const syncSharedConfig = useCallback(
-    (nextThreshold: number, nextLookahead: number, nextHeatmap: boolean) => {
-      const ring = sharedRingRef.current;
-      if (!ring) return;
-      Atomics.store(ring.ctrl, CTRL_THRESHOLD_MILLE, Math.round(nextThreshold * 1000));
-      Atomics.store(ring.ctrl, CTRL_LOOKAHEAD_FRAMES, nextLookahead);
-      Atomics.store(ring.ctrl, CTRL_HEATMAP_ENABLED, nextHeatmap ? 1 : 0);
+  const syncConfig = useCallback(
+    (next: StreamConfig) => {
+      configRef.current = next;
+      sendWorker({ type: 'updateConfig', config: next });
     },
-    [],
+    [sendWorker],
   );
 
   const updatePitchCard = useCallback((hz: number, midi: number, confidence: number) => {
@@ -78,7 +67,7 @@ export default function PitchPage() {
     const dotEl = tunerDotRef.current;
     if (!noteEl || !hzEl || !centsEl || !confEl || !dotEl) return;
 
-    if (hz > 0 && confidence > thresholdRef.current) {
+    if (hz > 0 && confidence > configRef.current.threshold) {
       const info = midiToNoteInfo(midi);
       const sign = info.cents >= 0 ? '+' : '';
       noteEl.textContent = info.label;
@@ -104,21 +93,16 @@ export default function PitchPage() {
     micActiveRef.current = false;
     setMicActive(false);
 
-    const ring = sharedRingRef.current;
-    if (ring) {
-      Atomics.store(ring.ctrl, CTRL_STOP, 1);
-      Atomics.add(ring.ctrl, CTRL_SIGNAL, 1);
-      Atomics.notify(ring.ctrl, CTRL_SIGNAL, 1);
-    }
     sendWorker({ type: 'stopStream', id: reqSeqRef.current++ });
 
+    if (micWorkletRef.current) {
+      micWorkletRef.current.port.postMessage({ type: 'close' });
+      micWorkletRef.current.disconnect();
+      micWorkletRef.current = null;
+    }
     if (micSourceRef.current) {
       micSourceRef.current.disconnect();
       micSourceRef.current = null;
-    }
-    if (micWorkletRef.current) {
-      micWorkletRef.current.disconnect();
-      micWorkletRef.current = null;
     }
     if (micStreamRef.current) {
       micStreamRef.current.getTracks().forEach((t) => t.stop());
@@ -142,13 +126,9 @@ export default function PitchPage() {
   }, [sendWorker]);
 
   const startMic = useCallback(async () => {
-    const ring = sharedRingRef.current;
     const roll = pianoRollRef.current;
-    if (!modelReadyRef.current || micActiveRef.current || !ring || !roll) return;
-
-    Atomics.store(ring.ctrl, CTRL_STOP, 0);
-    Atomics.store(ring.ctrl, CTRL_WRITE_IDX, 0);
-    Atomics.store(ring.ctrl, CTRL_READ_IDX, 0);
+    const worker = workerRef.current;
+    if (!modelReadyRef.current || micActiveRef.current || !roll || !worker) return;
 
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: {
@@ -162,11 +142,24 @@ export default function PitchPage() {
     const ctx = new AudioContext({ latencyHint: 'interactive' });
     await ctx.audioWorklet.addModule('/pitch/mic-worklet.js');
     const source = ctx.createMediaStreamSource(stream);
-    const worklet = new AudioWorkletNode(ctx, 'mic-ring-processor', {
+    const worklet = new AudioWorkletNode(ctx, 'mic-stream-processor', {
       numberOfInputs: 1,
       numberOfOutputs: 0,
     });
-    worklet.port.postMessage(ring.sab);
+
+    // 通过 MessageChannel 直连 AudioWorklet 与推理 Worker，不经主线程也不依赖 SharedArrayBuffer
+    const channel = new MessageChannel();
+    const baseFrame = roll.getNextFrameIndex();
+    sendWorker(
+      {
+        type: 'startStream',
+        id: reqSeqRef.current++,
+        baseFrame,
+        config: configRef.current,
+      },
+      [channel.port2],
+    );
+    worklet.port.postMessage({ type: 'setPort' }, [channel.port1]);
     source.connect(worklet);
 
     micStreamRef.current = stream;
@@ -176,12 +169,9 @@ export default function PitchPage() {
     micActiveRef.current = true;
     setMicActive(true);
 
-    const baseFrame = roll.getNextFrameIndex();
     roll.setLive(true);
     setStatusText('运行中 · Q8');
     setStatusMode('live');
-
-    sendWorker({ type: 'startStream', id: reqSeqRef.current++, sab: ring.sab, baseFrame });
   }, [sendWorker]);
 
   const toggleMic = useCallback(() => {
@@ -197,26 +187,13 @@ export default function PitchPage() {
     }
   }, [startMic, stopMic]);
 
-  // 初始化 Canvas、SharedArrayBuffer 与推理 Worker
+  // 初始化 Canvas 与推理 Worker
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
 
     const roll = new CutePianoRoll(canvas);
     pianoRollRef.current = roll;
-
-    if (typeof SharedArrayBuffer === 'undefined') {
-      setStatusText('环境不支持共享内存');
-      setStatusMode('error');
-      return () => {
-        roll.dispose();
-        pianoRollRef.current = null;
-      };
-    }
-
-    const ring = createSharedAudioRing();
-    sharedRingRef.current = ring;
-    syncSharedConfig(DEFAULT_THRESHOLD, 8, true);
 
     const worker = new Worker(new URL('@/lib/pitch/inference.worker.ts', import.meta.url));
     workerRef.current = worker;
@@ -260,11 +237,10 @@ export default function PitchPage() {
       stopMic();
       worker.terminate();
       workerRef.current = null;
-      sharedRingRef.current = null;
       roll.dispose();
       pianoRollRef.current = null;
     };
-  }, [stopMic, syncSharedConfig, updatePitchCard]);
+  }, [stopMic, updatePitchCard]);
 
   // 空格键开始 / 暂停 / 继续
   useEffect(() => {
@@ -281,14 +257,13 @@ export default function PitchPage() {
 
   const handleLookaheadChange = (nextFrames: number) => {
     setLookahead(nextFrames);
-    syncSharedConfig(threshold, nextFrames, showHeatmap);
+    syncConfig({ ...configRef.current, lookahead: nextFrames });
   };
 
   const handleThresholdChange = (nextThreshold: number) => {
-    thresholdRef.current = nextThreshold;
     setThreshold(nextThreshold);
     pianoRollRef.current?.setOptions({ threshold: nextThreshold });
-    syncSharedConfig(nextThreshold, lookahead, showHeatmap);
+    syncConfig({ ...configRef.current, threshold: nextThreshold });
   };
 
   const handleContourChange = (checked: boolean) => {
@@ -304,7 +279,7 @@ export default function PitchPage() {
   const handleHeatmapChange = (checked: boolean) => {
     setShowHeatmap(checked);
     pianoRollRef.current?.setOptions({ showHeatmap: checked });
-    syncSharedConfig(threshold, lookahead, checked);
+    syncConfig({ ...configRef.current, showHeatmap: checked });
   };
 
   const statusDotClass = [

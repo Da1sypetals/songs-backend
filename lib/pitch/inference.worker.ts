@@ -9,36 +9,22 @@ import {
   PITCH_BINS,
   decodeLogitsInto,
 } from './pitch-math';
-import {
-  CTRL_HEATMAP_ENABLED,
-  CTRL_LOOKAHEAD_FRAMES,
-  CTRL_READ_IDX,
-  CTRL_SIGNAL,
-  CTRL_STOP,
-  CTRL_THRESHOLD_MILLE,
-  CTRL_WRITE_IDX,
-  RING_MASK,
-  SharedAudioRing,
-  wrapSharedAudioRing,
-} from './shared-ring';
+
+export interface StreamConfig {
+  threshold: number;
+  lookahead: number;
+  showHeatmap: boolean;
+}
 
 export type WorkerRequest =
   | { type: 'init'; id: number }
-  | { type: 'startStream'; id: number; sab: SharedArrayBuffer; baseFrame: number }
+  | { type: 'startStream'; id: number; baseFrame: number; config: StreamConfig }
+  | { type: 'updateConfig'; config: StreamConfig }
   | { type: 'stopStream'; id: number };
 
 export type WorkerResponse =
-  | {
-      type: 'loading';
-      id: number;
-      text: string;
-    }
-  | {
-      type: 'ready';
-      id: number;
-      modelBytes: number;
-      loadMs: number;
-    }
+  | { type: 'loading'; id: number; text: string }
+  | { type: 'ready'; id: number; modelBytes: number; loadMs: number }
   | {
       type: 'frame';
       frameIndex: number;
@@ -50,27 +36,45 @@ export type WorkerResponse =
   | { type: 'streamStopped'; id: number }
   | { type: 'error'; id: number; message: string };
 
-ort.env.wasm.wasmPaths = '/pitch/ort/';
+ort.env.wasm.wasmPaths = {
+  'ort-wasm-simd.wasm': '/pitch/ort/ort-wasm-simd.wasm',
+};
+ort.env.wasm.numThreads = 1;
+ort.env.wasm.simd = true;
 ort.env.wasm.proxy = false;
 
 const MODEL_PATH = '/pitch/models/astraf0-q8.onnx';
-const WASM_PATH = '/pitch/ort/ort-wasm-simd-threaded.wasm';
+const WASM_PATH = '/pitch/ort/ort-wasm-simd.wasm';
 const FALLBACK_MODEL_BYTES = 1686293;
-const FALLBACK_WASM_BYTES = 14848852;
+const FALLBACK_WASM_BYTES = 10485760;
 
+const PCM_RING_CAPACITY = 16384; // 1.024s @ 16kHz，2 的幂便于位掩码取模
+const PCM_RING_MASK = PCM_RING_CAPACITY - 1;
 const PAST_FRAMES = 100; // 1.0 秒历史上下文
 const MAX_LOOKAHEAD_FRAMES = 12;
 const MAX_HISTORY_FRAMES = 256;
 
 const melExtractor = new FastMelExtractor();
+const pcmRing = new Float32Array(PCM_RING_CAPACITY);
 // 双缓冲 Mel 历史：每帧写入两份镜像槽位，窗口通过 subarray() 零拷贝读取
 const melDoubleBuf = new Float32Array(MAX_HISTORY_FRAMES * 2 * N_MELS);
 const tempHeatmap = new Uint8Array(HEATMAP_BINS);
 
 let session: ort.InferenceSession | null = null;
+let audioPort: MessagePort | null = null;
 let streaming = false;
-let streamLoopToken = 0;
-let activeLoopPromise: Promise<void> | null = null;
+let processing = false;
+let streamId = 0;
+let baseFrame = 0;
+let writeIdx = 0;
+let framesExtracted = 0;
+let framesEmitted = 0;
+
+let config: StreamConfig = {
+  threshold: DEFAULT_THRESHOLD,
+  lookahead: 8,
+  showHeatmap: true,
+};
 
 function post(msg: WorkerResponse, transfer: Transferable[] = []): void {
   self.postMessage(msg, { transfer });
@@ -116,7 +120,6 @@ async function fetchWithProgress(
 
 async function initSession(id: number): Promise<void> {
   const t0 = performance.now();
-  ort.env.wasm.numThreads = 1;
 
   if (session) {
     await session.release();
@@ -139,7 +142,7 @@ async function initSession(id: number): Promise<void> {
 
   post({ type: 'loading', id, text: '下载 Q8 0%' });
 
-  // 并行下载 Q8 模型（1.61 MB）与 WASM 运行库（14.2 MB），避免串行等待
+  // 并行下载 Q8 模型与非共享内存版 ort-wasm-simd.wasm（兼容无 SharedArrayBuffer 的手机浏览器）
   const [modelBytes, wasmBytes] = await Promise.all([
     fetchWithProgress(MODEL_PATH, FALLBACK_MODEL_BYTES, (loaded, total) => {
       modelLoaded = loaded;
@@ -153,13 +156,20 @@ async function initSession(id: number): Promise<void> {
     }),
   ]);
 
-  ort.env.wasm.wasmBinary = wasmBytes;
+  const wasmUrl = URL.createObjectURL(new Blob([wasmBytes], { type: 'application/wasm' }));
+  ort.env.wasm.wasmPaths = {
+    'ort-wasm-simd.wasm': wasmUrl,
+  };
   post({ type: 'loading', id, text: '初始化 Q8' });
 
-  session = await ort.InferenceSession.create(new Uint8Array(modelBytes), {
-    executionProviders: ['wasm'],
-    graphOptimizationLevel: 'all',
-  });
+  try {
+    session = await ort.InferenceSession.create(new Uint8Array(modelBytes), {
+      executionProviders: ['wasm'],
+      graphOptimizationLevel: 'all',
+    });
+  } finally {
+    URL.revokeObjectURL(wasmUrl);
+  }
 
   // 预热消除首次运行编译耗时
   const warmTensor = new ort.Tensor(
@@ -179,46 +189,37 @@ async function initSession(id: number): Promise<void> {
   });
 }
 
-async function runStreamLoop(
-  ring: SharedAudioRing,
-  token: number,
-  baseFrame: number,
-): Promise<void> {
-  if (!session) throw new Error('模型尚未初始化');
+function closeAudioPort(): void {
+  if (audioPort) {
+    audioPort.onmessage = null;
+    audioPort.close();
+    audioPort = null;
+  }
+}
 
-  const ctrl = ring.ctrl;
-  const pcm = ring.pcm;
+async function drainAudio(): Promise<void> {
+  if (processing || !streaming || !session) return;
+  const myStreamId = streamId;
+  processing = true;
 
-  // 每次采集段独立从 0 提取新音频，输出帧号接续 baseFrame
-  melDoubleBuf.fill(-10);
-  let framesExtracted = 0;
-  let framesEmitted = 0;
-  let seenSignal = Atomics.load(ctrl, CTRL_SIGNAL);
+  try {
+    while (streaming && myStreamId === streamId && session) {
+      while (framesExtracted * HOP_LENGTH + N_FFT <= writeIdx) {
+        const slot = framesExtracted % MAX_HISTORY_FRAMES;
+        const offA = slot * N_MELS;
+        const offB = (slot + MAX_HISTORY_FRAMES) * N_MELS;
+        melExtractor.extractFromRing(pcmRing, PCM_RING_MASK, framesExtracted * HOP_LENGTH, melDoubleBuf, offA);
+        melDoubleBuf.copyWithin(offB, offA, offA + N_MELS);
+        framesExtracted++;
+      }
 
-  while (streaming && token === streamLoopToken && Atomics.load(ctrl, CTRL_STOP) === 0) {
-    const writeIdx = Atomics.load(ctrl, CTRL_WRITE_IDX);
+      const lookahead = Math.min(MAX_LOOKAHEAD_FRAMES, Math.max(0, config.lookahead));
+      const availableTarget = framesExtracted - lookahead;
 
-    let extractedNow = 0;
-    while (framesExtracted * HOP_LENGTH + N_FFT <= writeIdx) {
-      const slot = framesExtracted % MAX_HISTORY_FRAMES;
-      const offA = slot * N_MELS;
-      const offB = (slot + MAX_HISTORY_FRAMES) * N_MELS;
-      melExtractor.extractFromRing(pcm, RING_MASK, framesExtracted * HOP_LENGTH, melDoubleBuf, offA);
-      melDoubleBuf.copyWithin(offB, offA, offA + N_MELS);
-      framesExtracted++;
-      extractedNow++;
-    }
-    if (extractedNow > 0) {
-      Atomics.store(ctrl, CTRL_READ_IDX, Math.max(0, framesExtracted * HOP_LENGTH));
-    }
+      if (availableTarget <= framesEmitted) {
+        break;
+      }
 
-    const lookahead = Math.min(
-      MAX_LOOKAHEAD_FRAMES,
-      Math.max(0, Atomics.load(ctrl, CTRL_LOOKAHEAD_FRAMES)),
-    );
-    const availableTarget = framesExtracted - lookahead;
-
-    if (availableTarget > framesEmitted && session) {
       if (availableTarget - framesEmitted > 3) {
         framesEmitted = availableTarget - 1;
       }
@@ -228,60 +229,70 @@ async function runStreamLoop(
       const winEndFrame = Math.min(framesExtracted, targetFrame + 1 + lookahead);
       const winFrames = winEndFrame - winStartFrame;
 
-      if (winFrames >= 8) {
-        const startSlot = winStartFrame % MAX_HISTORY_FRAMES;
-        const winView = melDoubleBuf.subarray(
-          startSlot * N_MELS,
-          (startSlot + winFrames) * N_MELS,
-        );
+      if (winFrames < 8) {
+        break;
+      }
 
-        const input = new ort.Tensor('float32', winView, [winFrames, N_MELS]);
-        const outputs = await session.run({ mel: input });
+      const startSlot = winStartFrame % MAX_HISTORY_FRAMES;
+      const winView = melDoubleBuf.subarray(
+        startSlot * N_MELS,
+        (startSlot + winFrames) * N_MELS,
+      );
 
-        const logits = outputs.logits.data as Float32Array;
-        const outLocalIdx = targetFrame - winStartFrame;
-        const threshMille = Atomics.load(ctrl, CTRL_THRESHOLD_MILLE);
-        const threshold = threshMille > 0 ? threshMille / 1000 : DEFAULT_THRESHOLD;
-        const wantHeatmap = Atomics.load(ctrl, CTRL_HEATMAP_ENABLED) === 1;
+      const input = new ort.Tensor('float32', winView, [winFrames, N_MELS]);
+      const outputs = await session.run({ mel: input });
 
-        const decoded = decodeLogitsInto(
-          logits,
-          outLocalIdx * PITCH_BINS,
-          threshold,
-          wantHeatmap ? tempHeatmap : null,
-        );
-
+      if (!streaming || myStreamId !== streamId) {
         outputs.logits.dispose();
         input.dispose();
-
-        let heatmapCopy: Uint8Array | null = null;
-        const transfer: Transferable[] = [];
-        if (wantHeatmap) {
-          heatmapCopy = tempHeatmap.slice(0);
-          transfer.push(heatmapCopy.buffer);
-        }
-
-        framesEmitted++;
-        post(
-          {
-            type: 'frame',
-            frameIndex: baseFrame + targetFrame,
-            hz: decoded.hz,
-            midi: decoded.midi,
-            confidence: decoded.confidence,
-            heatmap: heatmapCopy,
-          },
-          transfer,
-        );
-        continue;
+        break;
       }
-    }
 
-    const waitResult = Atomics.waitAsync(ctrl, CTRL_SIGNAL, seenSignal, 20);
-    if (waitResult.async) {
-      await waitResult.value;
+      const logits = outputs.logits.data as Float32Array;
+      const outLocalIdx = targetFrame - winStartFrame;
+      const wantHeatmap = config.showHeatmap;
+
+      const decoded = decodeLogitsInto(
+        logits,
+        outLocalIdx * PITCH_BINS,
+        config.threshold,
+        wantHeatmap ? tempHeatmap : null,
+      );
+
+      outputs.logits.dispose();
+      input.dispose();
+
+      let heatmapCopy: Uint8Array | null = null;
+      const transfer: Transferable[] = [];
+      if (wantHeatmap) {
+        heatmapCopy = tempHeatmap.slice(0);
+        transfer.push(heatmapCopy.buffer);
+      }
+
+      framesEmitted++;
+      post(
+        {
+          type: 'frame',
+          frameIndex: baseFrame + targetFrame,
+          hz: decoded.hz,
+          midi: decoded.midi,
+          confidence: decoded.confidence,
+          heatmap: heatmapCopy,
+        },
+        transfer,
+      );
     }
-    seenSignal = Atomics.load(ctrl, CTRL_SIGNAL);
+  } catch (err) {
+    post({
+      type: 'error',
+      id: myStreamId,
+      message: err instanceof Error ? err.message : String(err),
+    });
+  } finally {
+    processing = false;
+    if (streaming && myStreamId === streamId && framesExtracted - Math.min(MAX_LOOKAHEAD_FRAMES, Math.max(0, config.lookahead)) > framesEmitted) {
+      void drainAudio();
+    }
   }
 }
 
@@ -290,46 +301,50 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
   try {
     if (req.type === 'init') {
       streaming = false;
-      streamLoopToken++;
-      if (activeLoopPromise) {
-        await activeLoopPromise;
-        activeLoopPromise = null;
-      }
+      streamId++;
+      closeAudioPort();
       await initSession(req.id);
+    } else if (req.type === 'updateConfig') {
+      config = req.config;
     } else if (req.type === 'startStream') {
       streaming = false;
-      streamLoopToken++;
-      if (activeLoopPromise) {
-        await activeLoopPromise;
-        activeLoopPromise = null;
+      streamId++;
+      closeAudioPort();
+
+      const port = event.ports[0];
+      if (!port) {
+        throw new Error('缺少音频通道端口');
       }
+
+      config = req.config;
+      baseFrame = req.baseFrame;
+      writeIdx = 0;
+      framesExtracted = 0;
+      framesEmitted = 0;
+      pcmRing.fill(0);
+      melDoubleBuf.fill(-10);
       streaming = true;
-      const myToken = ++streamLoopToken;
-      const ring = wrapSharedAudioRing(req.sab);
-      const p = runStreamLoop(ring, myToken, req.baseFrame).catch((err) => {
-        post({
-          type: 'error',
-          id: req.id,
-          message: err instanceof Error ? err.message : String(err),
-        });
-      });
-      activeLoopPromise = p;
-      void p.finally(() => {
-        if (activeLoopPromise === p) activeLoopPromise = null;
-      });
+      audioPort = port;
+
+      port.onmessage = (audioEvent: MessageEvent<Float32Array>) => {
+        if (!streaming) return;
+        const chunk = audioEvent.data;
+        for (let i = 0; i < chunk.length; i++) {
+          pcmRing[(writeIdx + i) & PCM_RING_MASK] = chunk[i];
+        }
+        writeIdx += chunk.length;
+        void drainAudio();
+      };
     } else if (req.type === 'stopStream') {
       streaming = false;
-      streamLoopToken++;
-      if (activeLoopPromise) {
-        await activeLoopPromise;
-        activeLoopPromise = null;
-      }
+      streamId++;
+      closeAudioPort();
       post({ type: 'streamStopped', id: req.id });
     }
   } catch (err) {
     post({
       type: 'error',
-      id: req.id,
+      id: 'id' in req ? req.id : 0,
       message: err instanceof Error ? err.message : String(err),
     });
   }
